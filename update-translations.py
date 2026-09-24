@@ -11,6 +11,7 @@ It will do the following automatically:
 - fetch all translations using the tx tool
 - post-process them into valid and committable format
   - remove invalid control characters
+  - drop plural forms that Qt's numerus rules don't use (via lconvert)
   - remove location tags (makes diffs less noisy)
   - drop untranslated languages
 - update git for added translations
@@ -154,6 +155,33 @@ def remove_invalid_characters(s):
     '''Remove invalid characters from translation string'''
     return FIX_RE.sub(b'', s)
 
+def normalize_with_lconvert(filename, data):
+    '''
+    Pipe TS data through Qt's lconvert.
+
+    Transifex exports plural forms according to CLDR plural categories, which
+    for several languages (uk, ru, pl, cs, fr, es, ...) is more forms than
+    Qt's numerus rules use. lconvert drops the surplus forms exactly as
+    lrelease would at build time, so doing it here keeps the committed files
+    in the shape lrelease expects and avoids a warning per file on every build.
+    '''
+    result = subprocess.run(
+        [LCONVERT,
+        '-input-file', '-',
+        '-output-file', '-',
+        '-input-format', 'ts',
+        '-output-format', 'ts',
+        ],
+        input=data, capture_output=True
+    )
+    stderr = result.stderr.decode('utf-8', errors='replace').strip()
+    if result.returncode != 0:
+        print('%s: lconvert failed: %s' % (filename, stderr), file=sys.stderr)
+        sys.exit(1)
+    if stderr:
+        print('%s: %s' % (filename, stderr))
+    return result.stdout
+
 # Override cdata escape function to make our output match Qt's (optional, just for cleaner diffs for
 # comparison, disable by default)
 _orig_escape_cdata = None
@@ -221,6 +249,8 @@ def postprocess_translations(xliff_compatible_mode, reduce_diff_hacks=False):
             data = f.read()
         # remove control characters; this must be done over the entire file otherwise the XML parser will fail
         data = remove_invalid_characters(data)
+        # normalize plural forms to Qt's rules for the target language
+        data = normalize_with_lconvert(filename, data)
         tree = ET.parse(io.BytesIO(data), parser=parser)
 
         # iterate over all messages in file
